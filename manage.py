@@ -9,25 +9,28 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import contextlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 
 
-DEFAULT_MODELS = [
-    "inclusionai/ling-3.0-flash-vl",
-]
-
-_HEADER = (
-    "# Hopper OpenRouter models — one model ID per line.\n"
-    "# Blank lines and lines beginning with # are ignored.\n"
-    "# The manage commands rewrite this file, so custom comment lines\n"
-    "# are not preserved.\n"
+# Hermes can invoke this script with isolated Python (-I), where the
+# script directory is absent from sys.path. Resolve the sibling explicitly.
+_spec = importlib.util.spec_from_file_location(
+    "hopper_catalog",
+    Path(__file__).with_name("hopper_catalog.py"),
 )
+catalog = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(catalog)
+
+hermes_home = catalog.hermes_home
+models_file = catalog.models_file
+validate_model_id = catalog.validate_model_id
+_provider_cache_lock = catalog.catalog_lock
+
 
 # Slug del provider que Hermes usa como clave en $HERMES_HOME/provider_models_cache.json.
 # Hopper expone su catálogo a través de `fetch_models()`; el host lo cachea por un fingerprint
@@ -58,8 +61,10 @@ def _invalidate_host_cache() -> None:
         except Exception:
             pass
 
-    path = hermes_home() / "provider_models_cache.json"
     try:
+        path = hermes_home() / "provider_models_cache.json"
+        if not path.is_file():
+            return
         with _provider_cache_lock(path):
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -82,166 +87,8 @@ def _invalidate_host_cache() -> None:
         pass
 
 
-@contextlib.contextmanager
-def _provider_cache_lock(cache_path: Path):
-    """Best-effort replica of the host's ``provider_models_cache.json.lock``.
-
-    Every host writer serializes its read-modify-write of the cache on
-    ``<file>.lock`` (hermes_cli.models_cache_lock) so a locked writer cannot
-    resurrect a row deleted meanwhile. That module is only importable under
-    the Hermes venv — which takes the API path above — so this fallback takes
-    the same lock file with the same primitives (flock on POSIX, a 1-byte
-    msvcrt lock at offset 0 on Windows). Degrades to a no-op when locking is
-    unavailable: the edit stays best-effort.
-    """
-    lock_path = cache_path.with_name(cache_path.name + ".lock")
-    fd = None
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            # msvcrt.locking needs a non-empty file; losing the convenience
-            # write race is harmless — the winner already wrote content.
-            if not lock_path.exists() or lock_path.stat().st_size == 0:
-                try:
-                    lock_path.write_text(" ", encoding="utf-8")
-                except OSError:
-                    pass
-            fd = os.open(str(lock_path), os.O_RDWR)
-            # LK_LOCK retries internally for ~10s, then raises OSError —
-            # same bound as the POSIX loop below.
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
-            # Non-blocking + retry with the host's 10s bound: a wedged
-            # holder must degrade to an unlocked edit, not a hung CLI.
-            deadline = time.monotonic() + 10.0
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("provider models cache lock")
-                    time.sleep(0.05)
-    except Exception:
-        if fd is not None:
-            os.close(fd)
-            fd = None
-    try:
-        yield
-    finally:
-        if fd is not None:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            except Exception:
-                pass
-            os.close(fd)
-
-
-def hermes_home() -> Path:
-    try:
-        # Same resolver as the provider: in this standalone process no
-        # profile ContextVar is bound, so this is env + platform default —
-        # but importing it keeps parity if Hermes ever changes the rules.
-        from hermes_constants import get_hermes_home
-
-        return get_hermes_home()
-    except ImportError:
-        pass
-    configured = os.environ.get("HERMES_HOME", "").strip()
-    if configured:
-        # Host parity (hermes_constants._expand_hermes_home): $VARS, then ~.
-        return Path(os.path.expandvars(configured)).expanduser()
-    # Mirror Hermes' platform default (hermes_constants._get_platform_default_hermes_home):
-    # %LOCALAPPDATA%\hermes on Windows, ~/.hermes elsewhere.
-    suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
-    if sys.platform == "win32":
-        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
-        base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
-        return base / ("hermes" + suffix)
-    return Path.home() / (".hermes" + suffix)
-
-
-def models_file() -> Path:
-    configured = os.environ.get("HOPPER_MODELS_FILE", "").strip()
-    if configured:
-        return Path(os.path.expandvars(configured)).expanduser()
-    return hermes_home() / "plugin-data" / "hopper" / "models.txt"
-
-
-def validate_model_id(model: str) -> str:
-    model = model.strip()
-    if not model:
-        raise ValueError("empty model ID")
-    if model.startswith("#"):
-        raise ValueError("comments are not model IDs")
-    if any(ch.isspace() for ch in model):
-        raise ValueError(f"model ID contains whitespace: {model!r}")
-    if "/" not in model:
-        raise ValueError(
-            f"{model!r} does not look like an OpenRouter model ID "
-            "(expected provider/model)"
-        )
-    return model
-
-
-def read_models() -> list[str]:
-    path = models_file()
-    if not path.exists():
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in path.read_text(encoding="utf-8-sig").splitlines():
-        item = raw.strip().lstrip("\ufeff")
-        if not item or item.startswith("#"):
-            continue
-        try:
-            item = validate_model_id(item)
-        except ValueError:
-            continue
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
-
-
-def write_models(models: list[str]) -> None:
-    path = models_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    unique: list[str] = []
-    seen: set[str] = set()
-    for raw in models:
-        model = validate_model_id(raw)
-        if model not in seen:
-            seen.add(model)
-            unique.append(model)
-
-    content = _HEADER + "\n".join(unique) + ("\n" if unique else "")
-
-    fd, tmp_name = tempfile.mkstemp(prefix="models.", dir=str(path.parent), text=True)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-
-
 def cmd_list(_: argparse.Namespace) -> int:
-    current = read_models()
+    current = catalog.read_models(models_file())
     if not current:
         print("(no models configured)")
         return 0
@@ -256,7 +103,7 @@ def cmd_dump(_: argparse.Namespace) -> int:
     Machine-readable variant of ``list`` kept for any caller that parses the
     catalog without interpreting human-friendly CLI status text.
     """
-    for model in read_models():
+    for model in catalog.read_models(models_file()):
         print(model)
     return 0
 
@@ -270,14 +117,14 @@ def cmd_replace_b64(args: argparse.Namespace) -> int:
     """
     try:
         raw = base64.b64decode(args.payload.encode("ascii"), validate=True)
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except (UnicodeEncodeError, UnicodeDecodeError, binascii.Error) as exc:
         raise ValueError("invalid base64/UTF-8 model payload") from exc
 
     models: list[str] = []
     seen: set[str] = set()
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        value = raw_line.strip()
+        value = raw_line.strip().lstrip("\ufeff").strip()
         if not value or value.startswith("#"):
             continue
         try:
@@ -288,23 +135,22 @@ def cmd_replace_b64(args: argparse.Namespace) -> int:
             seen.add(value)
             models.append(value)
 
-    write_models(models)
+    path = models_file()
+    with catalog.catalog_lock(path):
+        catalog.write_models(path, models)
     _invalidate_host_cache()
     print(f"Saved {len(models)} model(s).")
     return 0
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    # A missing file means Hopper has never run: seed the defaults
-    # _ensure_models_file would have created so `add` extends them.
-    current = read_models() if models_file().exists() else list(DEFAULT_MODELS)
-    added = 0
-    for raw in args.models:
-        model = validate_model_id(raw)
-        if model not in current:
-            current.append(model)
-            added += 1
-    write_models(current)
+    requested = [validate_model_id(raw) for raw in args.models]
+    path = models_file()
+    with catalog.catalog_lock(path):
+        current = catalog.read_models(path)
+        updated = list(dict.fromkeys(current + requested))
+        added = len(updated) - len(current)
+        catalog.write_models(path, updated)
     _invalidate_host_cache()
     print(f"Added {added} model(s).")
     print(f"Hopper catalog: {models_file()}")
@@ -312,20 +158,24 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    current = read_models()
     targets = {validate_model_id(item) for item in args.models}
-    new = [model for model in current if model not in targets]
-    removed = len(current) - len(new)
-    write_models(new)
+    path = models_file()
+    with catalog.catalog_lock(path):
+        current = catalog.read_models(path)
+        new = [model for model in current if model not in targets]
+        removed = len(current) - len(new)
+        catalog.write_models(path, new)
     _invalidate_host_cache()
     print(f"Removed {removed} model(s).")
     return 0
 
 
 def cmd_reset(_: argparse.Namespace) -> int:
-    write_models(DEFAULT_MODELS)
+    path = models_file()
+    with catalog.catalog_lock(path):
+        catalog.write_models(path, [])
     _invalidate_host_cache()
-    print("Restored Hopper's default model.")
+    print("Cleared Hopper's catalog.")
     print(f"Hopper catalog: {models_file()}")
     return 0
 
@@ -359,7 +209,7 @@ def main() -> int:
     p.add_argument("models", nargs="+")
     p.set_defaults(func=cmd_remove)
 
-    p = sub.add_parser("reset", help="Restore Hopper's default model")
+    p = sub.add_parser("reset", help="Clear all models from the Hopper catalog")
     p.set_defaults(func=cmd_reset)
 
     p = sub.add_parser("file", help="Print the Hopper models.txt path")

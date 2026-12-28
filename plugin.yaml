@@ -3,7 +3,7 @@
 
 name: hopper
 kind: model-provider
-version: 1.7.0
+version: 1.7.1
 description: Add and manage custom OpenRouter models in Hermes without modifying the core catalog.
 author: Miguel Euraque
 license: MIT

@@ -6,35 +6,47 @@
 
 Hopper gives you a small, personal OpenRouter catalog that you can edit from the command line. It can contain free models while they are temporarily available, as well as paid models available through OpenRouter. Model availability and pricing are controlled by OpenRouter and may change.
 
-## Default models
+## Add your first model
 
-The currently bundled default model is:
+**New installations start with an empty catalog.** Upgrading keeps your existing
+list. Hopper never adds a model automatically.
 
-```text
-inclusionai/ling-3.0-flash-vl
+1. Install Hopper using the [installation instructions](#install-or-upgrade)
+   and configure your OpenRouter API key in Hermes.
+2. Copy an ID from [OpenRouter Models](https://openrouter.ai/models). Check its
+   price and availability before using it. The commands below use
+   `openai/gpt-4o-mini` as an example. Replace it with your chosen ID.
+3. Run the commands for your platform. The first adds the model and the
+   second prints your catalog.
+
+**Linux / macOS**
+
+```bash
+python3 ~/.hermes/plugins/hopper/manage.py add "openai/gpt-4o-mini"
+python3 ~/.hermes/plugins/hopper/manage.py list
 ```
 
-OpenRouter's [model page](https://openrouter.ai/inclusionai/ling-3.0-flash-vl)
-lists Ling 3.0 Flash VL, a small vision-language mixture-of-experts model
-from InclusionAI (5.5B active parameters out of 124B total), with a
-262K-token context window and native tool calling. It is a **paid** model —
-chosen over a free variant on purpose, so the bundled default does not
-depend on launch-time free trials that expire and silently leave the
-catalog. At roughly $0.02 / $0.06 per 1M input/output tokens it is cheap
-enough to keep as a permanent default. These are time-sensitive listings,
-not permanent guarantees: endpoint availability, provider routing, pricing,
-and provider practices can change. Check the live [model
-page](https://openrouter.ai/inclusionai/ling-3.0-flash-vl) and [provider
-table](https://openrouter.ai/providers) before use.
+**Windows PowerShell**
+
+```powershell
+py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" add "openai/gpt-4o-mini"
+py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" list
+```
+
+On a fresh installation, `list` should now print just `openai/gpt-4o-mini`.
+Open the Hermes model picker and choose **Hopper**. If the list is stale,
+press **Refresh models**.
+
+To add several models at once, pass each ID as a separate argument, for
+example `add "openai/gpt-4o-mini" "anthropic/claude-sonnet-4"`. Hopper
+checks the ID format locally. It does not check availability or pricing.
 
 ## Manage models
 
-Hopper only works with **OpenRouter**: model IDs must be the ones listed on
+Hopper works with **OpenRouter**. Copy model IDs from
 [openrouter.ai/models](https://openrouter.ai/models), in the form
-`provider/model-name` (OpenRouter also lists free options — either
-`:free`-suffixed variants or free-rate-limited IDs like
-`deepseek/deepseek-v4.1-flash-1017`). Traffic and billing go
-through your normal `OPENROUTER_API_KEY`; if you point OpenRouter at a
+`provider/model-name` including any `:free` suffix. Traffic and billing go
+through your normal `OPENROUTER_API_KEY`. If you point OpenRouter at a
 proxy or regional endpoint with `OPENROUTER_BASE_URL`, Hopper follows the
 same override.
 
@@ -55,7 +67,7 @@ of the defaults above. You can also point Hopper at a specific catalog with
 The bundled helper lives at `<hermes home>/plugins/hopper/manage.py`.
 Replace `provider/model-id` with an ID copied from
 [openrouter.ai/models](https://openrouter.ai/models), such as
-`inclusionai/ling-3.0-flash-vl`.
+`openai/gpt-4o-mini`.
 
 **Linux / macOS:**
 
@@ -63,7 +75,6 @@ Replace `provider/model-id` with an ID copied from
 python3 ~/.hermes/plugins/hopper/manage.py list
 python3 ~/.hermes/plugins/hopper/manage.py add "provider/model-id"
 python3 ~/.hermes/plugins/hopper/manage.py remove "provider/model-id"
-python3 ~/.hermes/plugins/hopper/manage.py reset
 python3 ~/.hermes/plugins/hopper/manage.py file
 ```
 
@@ -73,7 +84,6 @@ python3 ~/.hermes/plugins/hopper/manage.py file
 py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" list
 py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" add "provider/model-id"
 py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" remove "provider/model-id"
-py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" reset
 py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" file
 ```
 
@@ -83,7 +93,6 @@ py "$env:LOCALAPPDATA\hermes\plugins\hopper\manage.py" file
 py "%LOCALAPPDATA%\hermes\plugins\hopper\manage.py" list
 py "%LOCALAPPDATA%\hermes\plugins\hopper\manage.py" add "provider/model-id"
 py "%LOCALAPPDATA%\hermes\plugins\hopper\manage.py" remove "provider/model-id"
-py "%LOCALAPPDATA%\hermes\plugins\hopper\manage.py" reset
 py "%LOCALAPPDATA%\hermes\plugins\hopper\manage.py" file
 ```
 
@@ -94,7 +103,7 @@ Commands:
 | `list` | Print the configured model IDs |
 | `add "provider/model-id" …` | Add one or more OpenRouter model IDs |
 | `remove "provider/model-id" …` | Remove one or more OpenRouter model IDs |
-| `reset` | Restore the bundled default model |
+| `reset` | **Clear all models** and leave an empty catalog |
 | `file` | Print the full path to `models.txt` |
 
 On Windows, use `python` instead of `py` if the Python launcher is not
@@ -103,7 +112,7 @@ installed.
 ### Editing the file directly
 
 Open the models file from the table above (or run the `file` command to print
-its exact location) in any text editor:
+its exact location) in any text editor and save it as UTF-8.
 
 - One **OpenRouter** model ID per line, copied from
   [openrouter.ai/models](https://openrouter.ai/models):
@@ -118,27 +127,25 @@ its exact location) in any text editor:
 Save the file, then open the model picker or press **Refresh models** in
 the selector so the updated catalog appears.
 
-The `add`/`remove`/`reset` commands update `models.txt` **and** invalidate
-Hermes' cached model list, so CLI edits take effect on the next
-model-picker read without restarting the app (`list`/`file` are
-read-only). Editing `models.txt` by hand is treated as an external change:
-open the model picker (or **Refresh models**) so it re-fetches. If a
-removed model still shows up after a refresh, the stale entry lives in
-`provider_models_cache.json` under your Hermes home, under the `hopper`
-key — delete that key (or run any of the commands above) and refresh again.
+After saving changes, the CLI tries to clear Hopper's entry in the Hermes
+model cache. If another process holds the cache lock for too long, the CLI
+leaves the cache untouched. Use **Refresh models** to reload the saved list.
+The `list` and `file` commands are read-only.
 
 ## Install or upgrade
 
 Copy this directory to `~/.hermes/plugins/hopper` (or install it with
-`hermes plugins install owner/repo`), then:
+`hermes plugins install mykeura/hopper`), then:
 
 1. Restart Hermes (or its gateway).
 2. Open **Capabilities → Plugins** and click **Rescan**.
 3. Confirm Hopper is listed as a model provider.
-4. Choose a Hopper model from the Hermes model selector.
+4. [Add your first model](#add-your-first-model) and select it in Hermes.
 
+Copy the entire plugin directory, including `hopper_catalog.py`.
 Your existing model list (`~/.hermes/plugin-data/hopper/models.txt`) is kept
-on upgrade.
+on upgrade. If your catalog still contains a formerly bundled model, use
+`remove` with its ID to remove just that entry. **`reset` clears the entire list.**
 
 To unload Hopper, run `hermes plugins remove hopper`. Note that
 `hermes plugins disable` does not currently unload model providers — the
@@ -153,4 +160,4 @@ The offer is for new customers starting a new Plus subscription. It applies to t
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE): you may use, copy, modify and redistribute it freely, with attribution. Hermes Agent and OpenRouter are separate projects/services — Hopper is an independent plugin, not affiliated with or endorsed by the Hermes authors, Nous Research, OpenRouter, or InclusionAI.
+This project is licensed under the [MIT License](LICENSE): you may use, copy, modify and redistribute it freely, with attribution. Hermes Agent and OpenRouter are separate projects/services — Hopper is an independent plugin, not affiliated with or endorsed by the Hermes authors, Nous Research or OpenRouter.
